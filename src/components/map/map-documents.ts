@@ -101,13 +101,16 @@ type Style = {
   iconSort?: number;
   // the circle and the icon drawn smaller zoomed out (MARKER_ZOOMS): their sizes are the ones zoomed in
   zoomScaled?: boolean;
+  // of the circle and of the icon, 1 when not given
+  opacity?: number;
 };
 
 // the name of a highlighted feature, on its right
 export type Label = { text: string; publicTransport: boolean };
 
-// the layers the points are drawn in: images under the documents, under the waypoints
-export type Group = 'images' | 'documents' | 'waypoints';
+// the layers the points are drawn in: the waypoints of the "Waypoints" overlay under the images, under the documents,
+// under their waypoints
+export type Group = 'nearby' | 'images' | 'documents' | 'waypoints';
 // a version of a document in the diff view: the old one in red, under the new one in green
 export type Diff = 'old' | 'new';
 
@@ -248,25 +251,29 @@ export function waypointCategoryLook(document: C2cDocument): { color: string; sv
 
 // A document marker: a disc of the colour of its icon, translucent, the icon in white on it, bigger when highlighted (by
 // a third). It reads on any background and hides little of the map. Its radius grows with the zoom (MARKER_ZOOMS): this
-// one is its radius zoomed in
+// one is its radius zoomed in. Dimmed (the "Waypoints" overlay): smaller and more translucent, but when highlighted
 const MARKER_RADIUS = 14;
 const MARKER_ICON_RATIO = 0.6;
+export const DIMMED_SCALE = 0.8;
+export const DIMMED_OPACITY = 0.6;
 const markerRadius = (highlight: boolean) => (highlight ? (MARKER_RADIUS * 4) / 3 : MARKER_RADIUS);
-function markerStyle(svgSrc: string, color: string, highlight: boolean): Style {
+function markerStyle(svgSrc: string, color: string, highlight: boolean, dimmed = false): Style {
   const bus = svgSrc.includes('bus');
   const zIndex = highlight ? 101 : 1;
   const busFill = highlight ? '#4baf50' : '#337ab7';
-  const radius = markerRadius(highlight);
+  const faded = dimmed && !highlight;
+  const radius = markerRadius(highlight) * (faded ? DIMMED_SCALE : 1);
   return {
     ...circle(radius, bus ? busFill : color),
     circleSort: zIndex,
     icon: svgIcon(svgSrc, 'white', Math.round(2 * radius * MARKER_ICON_RATIO)),
     iconSort: zIndex + 1,
     zoomScaled: true,
+    ...(faded ? { opacity: DIMMED_OPACITY } : {}),
   };
 }
 
-function pointStyle(document: C2cDocument, highlight: boolean, monochrome: boolean): Style | null {
+function pointStyle(document: C2cDocument, highlight: boolean, monochrome: boolean, dimmed = false): Style | null {
   const properties = (document.properties ?? {}) as FeatureProperties;
   const type = document.type as string;
 
@@ -292,9 +299,9 @@ function pointStyle(document: C2cDocument, highlight: boolean, monochrome: boole
   if (icon) {
     if (!monochrome && document.type === 'w') {
       const look = waypointCategoryLook(document);
-      return markerStyle(look.svgSrc ?? icon.svgSrc, look.color, highlight);
+      return markerStyle(look.svgSrc ?? icon.svgSrc, look.color, highlight, dimmed);
     }
-    return markerStyle(icon.svgSrc, icon.color, highlight);
+    return markerStyle(icon.svgSrc, icon.color, highlight, dimmed);
   }
   if (type === 'z') {
     // a stop area: the icon in its colour on a white disc ringed with green
@@ -413,10 +420,11 @@ export function documentFeatures(document: C2cDocument | null, group: Group, dif
 
 /**
  * How a feature is drawn, and its label when highlighted. Monochrome: the waypoints all in the colour of the site, not
- * in the one of their category
+ * in the one of their category. The waypoints of the "Waypoints" overlay (group nearby): in the colour of their
+ * category, dimmed
  */
 export function featureStyle(
-  { document, part, geometry, diff }: DocumentFeature,
+  { document, part, geometry, diff, group }: DocumentFeature,
   title: string,
   highlight: boolean,
   { monochrome = false }: { monochrome?: boolean } = {}
@@ -426,10 +434,9 @@ export function featureStyle(
   }
   const properties = document.properties as FeatureProperties | null | undefined;
   if (part === 'point') {
-    return {
-      style: pointStyle(document, highlight, monochrome),
-      label: label(title, highlight),
-    };
+    const style =
+      group === 'nearby' ? pointStyle(document, highlight, false, true) : pointStyle(document, highlight, monochrome);
+    return { style, label: label(title, highlight) };
   }
   if (geometry.type === 'Polygon' || geometry.type === 'MultiPolygon') {
     return {
@@ -559,7 +566,8 @@ function pointLayers(id: Group | 'highlighted', source: string): LayerSpecificat
         'circle-color': get('circleFill'),
         'circle-stroke-color': ['coalesce', get('circleStroke'), 'transparent'],
         'circle-stroke-width': ['coalesce', get('circleStrokeWidth'), 0],
-        'circle-opacity': ['case', has('zoomScaled'), MARKER_DISC_OPACITY, 1],
+        'circle-opacity': ['*', ['case', has('zoomScaled'), MARKER_DISC_OPACITY, 1], ['coalesce', get('opacity'), 1]],
+        'circle-stroke-opacity': ['coalesce', get('opacity'), 1],
       },
     },
     {
@@ -574,17 +582,19 @@ function pointLayers(id: Group | 'highlighted', source: string): LayerSpecificat
         'symbol-sort-key': get('iconSort'),
         'icon-size': zoomScaled(1),
       },
+      paint: { 'icon-opacity': ['coalesce', get('opacity'), 1] },
     },
   ] as LayerSpecification[];
 }
 
 /**
- * The layers of the documents, bottom to top, then the ones of the waypoints and of the highlighted points (above the
- * hovered track)
+ * The layers of the documents, bottom to top (the waypoints of the "Waypoints" overlay first, under all that is about
+ * the page), then the ones of the waypoints and of the highlighted points (above the hovered track)
  */
 export function documentLayers(source: string): { documents: LayerSpecification[]; waypoints: LayerSpecification[] } {
   return {
     documents: [
+      ...pointLayers('nearby', source),
       ...pointLayers('images', source),
       { id: 'documents-fill', type: 'fill', source, filter: has('fill'), paint: { 'fill-color': get('fill') } },
       ...lineLayers('casing', source),

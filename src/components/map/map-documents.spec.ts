@@ -1,6 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { documentLayers } from './map-documents';
+import {
+  DIMMED_OPACITY,
+  DIMMED_SCALE,
+  documentFeatures,
+  documentLayers,
+  featureStyle,
+  toGeoJson,
+} from './map-documents';
+
+import type { C2cDocument } from '@/js/vue-plugins/document-utils';
+
+// the icons are registered by the font-awesome plugin, not installed here
+vi.mock('@/js/icon-svg', () => ({
+  default: ({ iconName }: { iconName: string }) => `<svg data-icon="${iconName}" fill="currentColor"></svg>`,
+}));
 
 describe('documentLayers', () => {
   it('draws the highlighted points last, out of the layers of their group', () => {
@@ -42,7 +56,42 @@ describe('documentLayers', () => {
       12,
       1,
     ]);
-    expect(circle['circle-opacity']).toEqual(['case', ['has', 'zoomScaled'], 0.65, 1]);
-    expect(layer('waypoints-icon').paint).toBeUndefined();
+    expect(circle['circle-opacity']).toEqual([
+      '*',
+      ['case', ['has', 'zoomScaled'], 0.65, 1],
+      ['coalesce', ['get', 'opacity'], 1],
+    ]);
+    expect(layer('waypoints-icon').paint).toEqual({ 'icon-opacity': ['coalesce', ['get', 'opacity'], 1] });
+  });
+});
+
+describe('the waypoints of the "Waypoints" overlay', () => {
+  const waypoint = {
+    document_id: 1,
+    type: 'w',
+    waypoint_type: 'hut',
+    geometry: { geom: '{"type":"Point","coordinates":[700000,5700000]}' },
+  } as unknown as C2cDocument;
+
+  it('are drawn in their own layers, under the documents of the page', () => {
+    const { documents } = documentLayers('documents');
+    const ids = documents.map((layer) => layer.id);
+    expect(ids.slice(0, 2)).toEqual(['nearby-circle', 'nearby-icon']);
+    expect(ids.indexOf('nearby-icon')).toBeLessThan(ids.indexOf('documents-circle'));
+  });
+
+  it('are smaller markers, more translucent but when highlighted', () => {
+    const [feature] = documentFeatures(waypoint, 'nearby');
+    const [own] = documentFeatures(waypoint, 'waypoints');
+    const dimmed = featureStyle(feature, 'Hut', false).style!;
+    const marker = featureStyle(own, 'Hut', false).style!;
+    const highlighted = featureStyle(feature, 'Hut', true).style!;
+
+    expect(dimmed.opacity).toBe(DIMMED_OPACITY);
+    expect(dimmed.circleRadius).toBeCloseTo(marker.circleRadius! * DIMMED_SCALE);
+    expect(highlighted.opacity).toBeUndefined();
+    expect(highlighted.circleRadius).toBeGreaterThan(marker.circleRadius!);
+    expect(featureStyle(feature, 'Hut', true).label?.text).toBe('Hut');
+    expect(toGeoJson(feature, dimmed).properties).toMatchObject({ group: 'nearby', opacity: DIMMED_OPACITY });
   });
 });
